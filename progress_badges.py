@@ -20,8 +20,8 @@ Usage:
   python tools/common/progress_badges.py --version <ID>       # game version (default: first of decomp.toml)
 
 decomp.toml `[paths] progress_report`: the report read here, when it is not
-`[paths] report`. `[progress]` (all optional; without module_files the card has no
-module rows):
+`[paths] report`. `[progress]` (all optional; without module_files or source_module
+the card has no module rows):
   rows = "categories"                  # rows from the report's progress categories
                                        # (objdiff.json), then the code no category
                                        # claims; regions and modules are not read
@@ -33,6 +33,10 @@ module rows):
                                        # ds-decomp delinks files: the module of a source
                                        # unit is the folder of the file that lists it
   module_folders = { arm9 = "main" }   # folder -> module name, as in the gap unit names
+  source_module = '^src/overlays/(\w+)/'
+                                       # module of a source unit from its path (first
+                                       # group), when no module file lists it
+  default_module = "main"              # module of the units nothing else places
   gap_unit = '_dsd_gap@(\w+?)_\d+$'    # module of an automatic unit, from its name
   apart = 'ov\d+'                      # modules whose addresses overlap (overlays): left
                                        # out of the regions; with regions, only these get
@@ -169,11 +173,19 @@ def unit_sources(version):
 
 def unit_module(unit, sources):
     """Module of a report unit: from its name for an automatic unit (`gap_unit`),
-    else from the module file that lists its source; "other" when neither says."""
+    else from the module file that lists its source, else from the source path
+    (`source_module`); `default_module` ("other" if unset) when none says."""
     m = re.match(PROGRESS.get("gap_unit", r"_dsd_gap@(\w+?)_\d+$"), unit["name"])
     if m:
         return m.group(1)
-    return sources.get(unit.get("metadata", {}).get("source_path", ""), "other")
+    source = unit.get("metadata", {}).get("source_path", "")
+    if source in sources:
+        return sources[source]
+    pattern = PROGRESS.get("source_module")
+    m = re.match(pattern, source) if pattern and source else None
+    if m:
+        return m.group(1)
+    return PROGRESS.get("default_module", "other")
 
 
 def is_apart(module):
@@ -184,7 +196,7 @@ def is_apart(module):
 def module_measures(report, version, apart_only=False):
     """[(label, total, fuzzy, perfect, linked)] code bytes per module. Modules come
     from unit names and module files, not addresses: overlays share theirs."""
-    if not PROGRESS.get("module_files"):
+    if not (PROGRESS.get("module_files") or PROGRESS.get("source_module")):
         return []
     sources = unit_sources(version)
     labels = PROGRESS.get("module_labels", {})
@@ -215,11 +227,12 @@ def region_measures(report, regions, version):
     if not regions:
         return []
     addrs = symbol_addresses(version)
-    sources = unit_sources(version) if PROGRESS.get("apart") else {}
+    apart = bool(PROGRESS.get("apart"))
+    sources = unit_sources(version) if apart else {}
     sums = {label: [0, 0.0, 0, 0] for label, _ in regions}
     other = [0, 0.0, 0, 0]
     for unit in report.get("units", []):
-        if sources and is_apart(unit_module(unit, sources)):
+        if apart and is_apart(unit_module(unit, sources)):
             continue
         linked = bool(unit.get("metadata", {}).get("complete"))
         for fn in unit.get("functions", []):
