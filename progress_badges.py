@@ -42,6 +42,13 @@ the card has no module rows):
                                        # out of the regions; with regions, only these get
                                        # a module row
   module_title = "Code by module"      # heading of the module rows
+  headline = "main"                    # module whose units alone make the Code, Data
+                                       # and Functions rows, the badges and history.csv
+                                       # (default: every unit of the report)
+  apart_total_label = "All overlays"   # first row of the module rows: every module
+  [progress.apart_total]               # kept apart, built or not, against this many
+  ULES01213 = 4695852                  # bytes of code per version (the modules not
+                                       # built yet count as unmatched)
   [progress.module_labels]             # row labels, in this order first
   main = "Main"
 """
@@ -92,6 +99,33 @@ def pct(measures, key):
     return float(measures.get(key, 0.0) or 0.0)
 
 
+def headline_measures(report, version):
+    """Measures of the headline (`[progress] headline`): the report's own, or the
+    sums over the units of that module only, in the same keys."""
+    module = PROGRESS.get("headline")
+    if not module:
+        return report["measures"]
+    sources = unit_sources(version)
+    sums = dict.fromkeys(("total_code", "matched_code", "complete_code", "total_data",
+                          "matched_data", "complete_data", "total_functions",
+                          "matched_functions", "total_units", "complete_units"), 0)
+    fuzzy = 0.0
+    for unit in report.get("units", []):
+        if unit_module(unit, sources) != module:
+            continue
+        m = unit.get("measures", {})
+        for key in sums:
+            sums[key] += int(m.get(key, 0) or 0)
+        fuzzy += pct(m, "fuzzy_match_percent") * int(m.get("total_code", 0) or 0)
+    out = dict(sums)
+    for key, total in (("matched_code", "total_code"), ("complete_code", "total_code"),
+                       ("matched_data", "total_data"), ("complete_data", "total_data"),
+                       ("matched_functions", "total_functions")):
+        out[key + "_percent"] = sums[key] / sums[total] * 100 if sums[total] else 0.0
+    out["fuzzy_match_percent"] = fuzzy / sums["total_code"] if sums["total_code"] else 0.0
+    return out
+
+
 def git(*args):
     try:
         return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -123,8 +157,8 @@ def badge(label, value, color):
 """
 
 
-def draw_badges(report, out_dir):
-    m = report["measures"]
+def draw_badges(report, out_dir, version):
+    m = headline_measures(report, version)
     for name, label, key, color in BADGES:
         with open(os.path.join(out_dir, name + ".svg"), "w", encoding="utf-8", newline="\n") as f:
             f.write(badge(label, "{:.2f}%".format(pct(m, key)), color))
@@ -272,15 +306,29 @@ def category_measures(report):
     return rows
 
 
-def linked_functions(report):
+def linked_functions(report, version):
+    module = PROGRESS.get("headline")
+    sources = unit_sources(version) if module else {}
     return sum(len(u.get("functions", [])) for u in report.get("units", [])
-               if u.get("metadata", {}).get("complete"))
+               if u.get("metadata", {}).get("complete")
+               and (not module or unit_module(u, sources) == module))
+
+
+def apart_total_row(modules, version):
+    """The first module row: every module kept apart against `[progress.apart_total]`
+    bytes, the modules not built yet counted as unmatched; None without it."""
+    total = PROGRESS.get("apart_total", {}).get(version)
+    if not total or not modules:
+        return None
+    label = PROGRESS.get("apart_total_label", "All modules apart")
+    built = [sum(row[i] for row in modules) for i in range(1, 5)]
+    return (label, max(int(total), built[0]), *built[1:])
 
 
 def card(report, version, commit):
     """An SVG card: overall code, data and functions, then code by region; each
     bar is stacked (fuzzy, perfect, linked) with the raw counts beside it."""
-    m = report["measures"]
+    m = headline_measures(report, version)
 
     def num(key):
         return int(m.get(key, 0) or 0)
@@ -291,7 +339,7 @@ def card(report, version, commit):
         ("Data", num("total_data"), num("matched_data"), num("matched_data"),
          num("complete_data"), "bytes"),
         ("Functions", num("total_functions"), num("matched_functions"),
-         num("matched_functions"), linked_functions(report), ""),
+         num("matched_functions"), linked_functions(report, version), ""),
     ]
     by_category = PROGRESS.get("rows") == "categories"
     if by_category:
@@ -300,7 +348,9 @@ def card(report, version, commit):
     else:
         regions = [(*row, "bytes") for row in region_measures(report, config.regions(version), version)]
         # With regions, the module rows keep the modules apart (overlays) only
-        modules = [(*row, "bytes") for row in module_measures(report, version, apart_only=bool(regions))]
+        rows = module_measures(report, version, apart_only=bool(regions))
+        first = apart_total_row(rows, version) if regions else None
+        modules = [(*row, "bytes") for row in ([first] if first else []) + rows]
 
     width, bar_x, bar_w, row_h = 760, 186, 300, 26
     y = 34
@@ -388,12 +438,12 @@ def read_history(path):
         return list(csv.DictReader(f))
 
 
-def record(report, history_path):
+def record(report, history_path, version):
     rows = read_history(history_path)
     commit = git("rev-parse", "--short=7", "HEAD")
     if commit and rows and rows[-1].get("commit") == commit:
         rows.pop()
-    m = report["measures"]
+    m = headline_measures(report, version)
     rows.append({
         "date": git("log", "-1", "--format=%cs") or datetime.date.today().isoformat(),
         "commit": commit,
@@ -434,8 +484,8 @@ def main():
     with open(args.report, encoding="utf-8") as f:
         report = json.load(f)
     if args.record:
-        record(report, args.history)
-    draw_badges(report, args.out)
+        record(report, args.history, args.version)
+    draw_badges(report, args.out, args.version)
     draw_card(report, args.out, args.version)
     print("wrote fuzzy.svg, perfect.svg, linked.svg and card.svg to", args.out)
 
