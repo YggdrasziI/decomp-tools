@@ -13,6 +13,8 @@ the built modules; regions come from decomp.toml):
                                   (fuzzy, perfect, linked) with perfect / total counts
   progress/<version>/history.csv  one line per --record, for the HEAD commit: record
                                   after committing the unit, then commit progress/
+  progress/<version>/<prefix>_{fuzzy,perfect,linked}.svg, whole.svg
+                                  optional badges ([progress] apart_badges, whole_badge)
 
 Usage:
   python tools/common/progress_badges.py                      # draw from the objdiff report
@@ -49,6 +51,14 @@ the card has no module rows):
   [progress.apart_total]               # kept apart, built or not, against this many
   ULES01213 = 4695852                  # bytes of code per version (the modules not
                                        # built yet count as unmatched)
+  apart_badges = "overlays"            # also the three badges of the modules kept apart
+                                       # (against apart_total), files <prefix>_<badge>.svg
+  whole_badge = "Whole game"           # also whole.svg: perfect code of the headline and
+                                       # of the modules kept apart, against both totals
+  [[progress.apart_groups]]            # module rows by group, not one per module: the
+  label = "Task overlays"              # modules whose name matches `modules`, against
+  modules = '\w+_task'                 # `total` bytes per version (the modules not
+  total = { ULES01213 = 2440124 }      # built yet count as unmatched)
   [progress.module_labels]             # row labels, in this order first
   main = "Main"
 """
@@ -157,11 +167,33 @@ def badge(label, value, color):
 """
 
 
+def write_badge(out_dir, name, label, share, color):
+    with open(os.path.join(out_dir, name + ".svg"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(badge(label, "{:.2f}%".format(share), color))
+
+
 def draw_badges(report, out_dir, version):
+    """The headline badges; with `apart_badges`, the same three for the modules kept
+    apart; with `whole_badge`, one for all the code. Returns the files written."""
     m = headline_measures(report, version)
+    names = []
     for name, label, key, color in BADGES:
-        with open(os.path.join(out_dir, name + ".svg"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(badge(label, "{:.2f}%".format(pct(m, key)), color))
+        write_badge(out_dir, name, label, pct(m, key), color)
+        names.append(name + ".svg")
+    apart = apart_row(report, version)
+    prefix = PROGRESS.get("apart_badges")
+    if prefix and apart:
+        _, total, fuzzy, perfect, linked = apart
+        for (name, label, _, color), value in zip(BADGES, (fuzzy, perfect, linked)):
+            write_badge(out_dir, f"{prefix}_{name}", label, value / total * 100, color)
+            names.append(f"{prefix}_{name}.svg")
+    whole = PROGRESS.get("whole_badge")
+    if whole and apart:
+        total = int(m.get("total_code", 0) or 0) + apart[1]
+        perfect = int(m.get("matched_code", 0) or 0) + apart[3]
+        write_badge(out_dir, "whole", whole, perfect / total * 100 if total else 0.0, BADGES[1][3])
+        names.append("whole.svg")
+    return names
 
 
 def symbol_addresses(version):
@@ -227,9 +259,10 @@ def is_apart(module):
     return bool(apart) and re.fullmatch(apart, module) is not None
 
 
-def module_measures(report, version, apart_only=False):
-    """[(label, total, fuzzy, perfect, linked)] code bytes per module. Modules come
-    from unit names and module files, not addresses: overlays share theirs."""
+def module_measures(report, version, apart_only=False, keyed=False):
+    """[(label, total, fuzzy, perfect, linked)] code bytes per module (the module
+    name instead of its label when `keyed`). Modules come from unit names and module
+    files, not addresses: overlays share theirs."""
     if not (PROGRESS.get("module_files") or PROGRESS.get("source_module")):
         return []
     sources = unit_sources(version)
@@ -251,7 +284,7 @@ def module_measures(report, version, apart_only=False):
         acc[0] += total
         acc[3] += total if unit.get("metadata", {}).get("complete") else 0
     order = [k for k in labels if k in sums] + sorted(k for k in sums if k not in labels)
-    return [(labels.get(k, k), *sums[k]) for k in order]
+    return [(k if keyed else labels.get(k, k), *sums[k]) for k in order]
 
 
 def region_measures(report, regions, version):
@@ -325,6 +358,26 @@ def apart_total_row(modules, version):
     return (label, max(int(total), built[0]), *built[1:])
 
 
+def apart_row(report, version):
+    """The row of every module kept apart (apart_total_row), or None."""
+    return apart_total_row(module_measures(report, version, apart_only=True), version)
+
+
+def group_rows(modules, version):
+    """[(label, total, fuzzy, perfect, linked)] per `[[progress.apart_groups]]`, from
+    keyed module rows: each group against its own total for the version, the
+    modules not built yet counted as unmatched."""
+    rows = []
+    for group in PROGRESS.get("apart_groups", []):
+        built = [0, 0.0, 0, 0]
+        for key, *values in modules:
+            if re.fullmatch(group["modules"], key):
+                built = [a + b for a, b in zip(built, values)]
+        total = int(group.get("total", {}).get(version, 0) or 0)
+        rows.append((group["label"], max(total, built[0]), *built[1:]))
+    return rows
+
+
 def card(report, version, commit):
     """An SVG card: overall code, data and functions, then code by region; each
     bar is stacked (fuzzy, perfect, linked) with the raw counts beside it."""
@@ -348,8 +401,11 @@ def card(report, version, commit):
     else:
         regions = [(*row, "bytes") for row in region_measures(report, config.regions(version), version)]
         # With regions, the module rows keep the modules apart (overlays) only
-        rows = module_measures(report, version, apart_only=bool(regions))
+        groups = bool(PROGRESS.get("apart_groups"))
+        rows = module_measures(report, version, apart_only=bool(regions), keyed=groups)
         first = apart_total_row(rows, version) if regions else None
+        if groups:
+            rows = group_rows(rows, version)
         modules = [(*row, "bytes") for row in ([first] if first else []) + rows]
 
     width, bar_x, bar_w, row_h = 760, 186, 300, 26
@@ -485,9 +541,9 @@ def main():
         report = json.load(f)
     if args.record:
         record(report, args.history, args.version)
-    draw_badges(report, args.out, args.version)
+    names = draw_badges(report, args.out, args.version)
     draw_card(report, args.out, args.version)
-    print("wrote fuzzy.svg, perfect.svg, linked.svg and card.svg to", args.out)
+    print("wrote", ", ".join(names), "and card.svg to", args.out)
 
 
 if __name__ == "__main__":
