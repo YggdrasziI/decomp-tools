@@ -12,9 +12,17 @@ the built modules; regions come from decomp.toml):
                                   progress categories, each as a stacked bar
                                   (fuzzy, perfect, linked) with perfect / total counts
   progress/<version>/history.csv  one line per --record, for the HEAD commit: record
-                                  after committing the unit, then commit progress/
+                                  after committing the unit, then commit progress/;
+                                  with modules kept apart, also the whole_* columns
+                                  (the headline and those modules together)
   progress/<version>/<prefix>_{fuzzy,perfect,linked}.svg, whole.svg
                                   optional badges ([progress] apart_badges, whole_badge)
+  progress/<version>/map.svg      optional ([progress] map = true): a treemap of all the
+                                  code, one block per part (the headline by region,
+                                  then the modules kept apart by group or module, the
+                                  ones not built yet counted as unmatched), one tile
+                                  per row of the card, filled with cells of map_cell
+                                  bytes (linked, perfect, fuzzy, not matched)
 
 Usage:
   python tools/common/progress_badges.py                      # draw from the objdiff report
@@ -55,6 +63,11 @@ the card has no module rows):
                                        # (against apart_total), files <prefix>_<badge>.svg
   whole_badge = "Whole game"           # also whole.svg: perfect code of the headline and
                                        # of the modules kept apart, against both totals
+  map = true                           # also map.svg, the progress map
+  map_cell = 2048                      # bytes per cell of the map (default: about
+                                       # 3000 cells, a power of two)
+  map_label = "BOOT.BIN"               # block of the headline code on the map
+                                       # (default: its module label, else "Code")
   [[progress.apart_groups]]            # module rows by group, not one per module: the
   label = "Task overlays"              # modules whose name matches `modules`, against
   modules = '\w+_task'                 # `total` bytes per version (the modules not
@@ -67,6 +80,7 @@ import argparse
 import csv
 import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -188,12 +202,25 @@ def draw_badges(report, out_dir, version):
             write_badge(out_dir, f"{prefix}_{name}", label, value / total * 100, color)
             names.append(f"{prefix}_{name}.svg")
     whole = PROGRESS.get("whole_badge")
-    if whole and apart:
-        total = int(m.get("total_code", 0) or 0) + apart[1]
-        perfect = int(m.get("matched_code", 0) or 0) + apart[3]
+    sums = whole_measures(report, version)
+    if whole and sums:
+        total, _, perfect, _ = sums
         write_badge(out_dir, "whole", whole, perfect / total * 100 if total else 0.0, BADGES[1][3])
         names.append("whole.svg")
     return names
+
+
+def whole_measures(report, version):
+    """(total, fuzzy, perfect, linked) code bytes of the headline and of the modules
+    kept apart together (these against `[progress.apart_total]`), or None without
+    modules kept apart."""
+    apart = apart_row(report, version)
+    if not apart:
+        return None
+    m = headline_measures(report, version)
+    total = int(m.get("total_code", 0) or 0)
+    return (total + apart[1], pct(m, "fuzzy_match_percent") / 100 * total + apart[2],
+            int(m.get("matched_code", 0) or 0) + apart[3], int(m.get("complete_code", 0) or 0) + apart[4])
 
 
 def symbol_addresses(version):
@@ -487,6 +514,221 @@ def draw_card(report, out_dir, version):
         f.write(card(report, version, commit))
 
 
+MAP_WIDTH, MAP_HEIGHT, MAP_HEAD, MAP_GAP, MAP_BLOCK_HEAD = 1000, 560, 64, 8, 20
+MAP_CELLS = 3000  # about this many cells when `map_cell` is not set
+
+
+def squarify(values, x, y, w, h):
+    """Squarified treemap: one (x, y, w, h) per value, in order (values sorted
+    largest first give the squarest tiles)."""
+    total = sum(values)
+    if not total or w <= 0 or h <= 0:
+        return [(x, y, 0, 0) for _ in values]
+    areas = [v * w * h / total for v in values]
+
+    def worst(row, side):
+        area = sum(row)
+        return max(max(side * side * r / area ** 2, area ** 2 / (side * side * r)) for r in row)
+
+    def place(row, x, y, w, h):
+        thickness = sum(row) / min(w, h)
+        offset = 0
+        for area in row:
+            length = area / thickness
+            rects.append((x, y + offset, thickness, length) if w >= h else (x + offset, y, length, thickness))
+            offset += length
+        return (x + thickness, y, w - thickness, h) if w >= h else (x, y + thickness, w, h - thickness)
+
+    rects, row = [], []
+    while areas:
+        if not row or worst(row + [areas[0]], min(w, h)) <= worst(row, min(w, h)):
+            row.append(areas.pop(0))
+            continue
+        x, y, w, h = place(row, x, y, w, h)
+        row = []
+    if row:
+        place(row, x, y, w, h)
+    return rects
+
+
+def cell_rows(count, w, h):
+    """Cells per row for `count` cells in a w x h tile, as square as possible."""
+    if not count or w <= 0 or h <= 0:
+        return []
+    rows = max(1, min(count, round((count * h / w) ** 0.5)))
+    return [count // rows + (r < count % rows) for r in range(rows)]
+
+
+def map_label_fits(label, w, h):
+    return w >= text_width(label[:6]) + 10 and h >= 34
+
+
+def map_tiles(rows, w, h):
+    """Rows (label, total, fuzzy, perfect, linked) largest first; the smallest
+    are folded into one "Other" tile until every tile of the block can show its
+    label. Returns (rows, rects)."""
+    rows = sorted((r for r in rows if r[1]), key=lambda r: -r[1])
+    shown, folded = list(rows), []
+    while len(shown) > 1:
+        tiles = shown + ([fold_rows(folded)] if folded else [])
+        rects = squarify([t[1] for t in tiles], 0, 0, w, h)
+        if all(map_label_fits(t[0], rw, rh) for t, (_, _, rw, rh) in zip(tiles, rects)):
+            break
+        folded.insert(0, shown.pop())
+    tiles = shown + ([fold_rows(folded)] if folded else [])
+    return tiles
+
+
+def fold_rows(rows):
+    sums = [sum(r[i] for r in rows) for i in range(1, 5)]
+    names = ", ".join(r[0] for r in rows)
+    return (f"Other ({len(rows)})", *sums, names)
+
+
+def map_blocks(report, version):
+    """[(label, rows)] of the progress map: the headline code by region (or by
+    module, or by progress category), then the modules kept apart, by group or by
+    module, the ones not built yet counted as unmatched."""
+    if PROGRESS.get("rows") == "categories":
+        return [(PROGRESS.get("map_label", "Code"), category_measures(report))]
+    regions = region_measures(report, config.regions(version), version)
+    labels = PROGRESS.get("module_labels", {})
+    headline = PROGRESS.get("headline")
+    main_label = PROGRESS.get("map_label") or labels.get(headline, headline) or "Code"
+    if not regions:
+        return [(main_label, module_measures(report, version))]
+    groups = bool(PROGRESS.get("apart_groups"))
+    modules = module_measures(report, version, apart_only=True, keyed=True)
+    blocks = [(main_label, regions)]
+    if modules or PROGRESS.get("apart_total"):
+        if groups:
+            apart = group_rows(modules, version)
+        else:
+            apart = [(labels.get(k, k), *v) for k, *v in modules]
+            first = apart_total_row(modules, version)
+            if first and first[1] > sum(r[1] for r in apart):
+                apart.append(("Not built yet", first[1] - sum(r[1] for r in apart), 0, 0, 0))
+        blocks.append((PROGRESS.get("module_title", "Modules"), apart))
+    return [(label, rows) for label, rows in blocks if any(r[1] for r in rows)]
+
+
+def progress_map(report, version, commit):
+    """An SVG treemap of all the code: one block per part (map_blocks), one tile
+    per region, module or group, sized by its bytes and filled with cells of
+    `map_cell` bytes: linked, then perfect, then fuzzy, then not matched."""
+    blocks = map_blocks(report, version)
+    total = sum(r[1] for _, rows in blocks for r in rows)
+    perfect = sum(r[3] for _, rows in blocks for r in rows)
+    cell = int(PROGRESS.get("map_cell", 0) or 0)
+    if not cell:
+        cell = 1 << max(0, round(math.log2(max(1, total / MAP_CELLS))))
+    width, height = MAP_WIDTH, MAP_HEAD + MAP_HEIGHT
+    title = PROGRESS.get("whole_badge") if len(blocks) > 1 else None
+    share = perfect / total * 100 if total else 0.0
+    body = [f'<text class="t b h" x="12" y="26">{escape(GAME_TITLE)} ({escape(version)}){" — " + escape(title) if title else ""}: '
+            f'{share:.2f} % perfect ({perfect:,} / {total:,} bytes of code)</text>',
+            f'<text class="m" x="{width - 12}" y="26" text-anchor="end">commit {escape(commit)}</text>']
+    lx = 12
+    for cls, text in (("linked", "linked from source"), ("perfect", "perfect match"),
+                      ("fuzzy", "fuzzy match"), ("todo", "not matched")):
+        body.append(f'<rect class="{cls}" x="{lx}" y="40" width="12" height="12" rx="2"/>')
+        body.append(f'<text class="m" x="{lx + 18}" y="50">{text}</text>')
+        lx += 18 + text_width(text) + 18
+    body.append(f'<text class="m" x="{width - 12}" y="50" text-anchor="end">one cell = {cell:,} bytes</text>')
+
+    def tile(row, x, y, w, h):
+        label, size, fuzzy, done, linked = row[:5]
+        n = max(1, round(size / cell))
+        counts = []
+        for value in (linked, done, fuzzy):
+            k = min(n, round(value / cell))
+            counts.append(max(k, 1 if value > 0 else 0, counts[-1] if counts else 0))
+        tip = (f"{label}: {done:,} / {size:,} bytes perfect ({done / size * 100:.2f} %), "
+               f"fuzzy {fuzzy / size * 100:.2f} %, linked {linked / size * 100:.2f} %")
+        if len(row) > 5:
+            tip += f"; {row[5]}"
+        out = [f'<g><title>{escape(tip)}</title>']
+        x0, y0, w0, h0 = x + 1, y + 1, w - 2, h - 2
+        per_row = cell_rows(n, w0, h0)
+        grid = []
+        index = 0
+        for r, k in enumerate(per_row):
+            cy, ch, cw = y0 + r * h0 / len(per_row), h0 / len(per_row), w0 / k
+            # One rectangle per run of cells of the same kind, then the grid lines
+            start = 0
+            while start < k:
+                kind = next(i for i, c in enumerate(counts + [n + 1]) if index + start < c)
+                end = start
+                while end < k and next(i for i, c in enumerate(counts + [n + 1]) if index + end < c) == kind:
+                    end += 1
+                cls = ("linked", "perfect", "fuzzy", "todo")[kind]
+                out.append(f'<rect class="{cls}" x="{x0 + start * cw:.1f}" y="{cy:.1f}" '
+                           f'width="{(end - start) * cw:.1f}" height="{ch:.1f}"/>')
+                start = end
+            grid += [f"M{x0 + c * cw:.1f} {cy:.1f}v{ch:.1f}" for c in range(1, k)]
+            if r:
+                grid.append(f"M{x0:.1f} {cy:.1f}h{w0:.1f}")
+            index += k
+        if grid:
+            out.append(f'<path class="grid" d="{"".join(grid)}"/>')
+        out.append(f'<rect class="edge" x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"/>')
+        if map_label_fits(label, w, h):
+            shown = label
+            while len(shown) > 1 and text_width(shown) > w - 10:
+                shown = shown[:-2].rstrip() + "…"
+            out.append(f'<text class="t b s l" x="{x + 5:.1f}" y="{y + 15:.1f}">{escape(shown)}</text>')
+            out.append(f'<text class="t s l" x="{x + 5:.1f}" y="{y + 29:.1f}">{done / size * 100:.2f} %</text>')
+        out.append("</g>")
+        return out
+
+    sizes = [sum(r[1] for r in rows) for _, rows in blocks]
+    order = sorted(range(len(blocks)), key=lambda i: -sizes[i])
+    rects = squarify([sizes[i] for i in order], 0, MAP_HEAD, width, MAP_HEIGHT)
+    for i, (x, y, w, h) in zip(order, rects):
+        label, rows = blocks[i]
+        x, y, w, h = x + MAP_GAP / 2, y + MAP_GAP / 2, w - MAP_GAP, h - MAP_GAP
+        done = sum(r[3] for r in rows)
+        head = len(blocks) > 1
+        if head:
+            body.append(f'<text class="t b" x="{x + 2:.1f}" y="{y + 14:.1f}">{escape(label)}: '
+                        f'{done / sizes[i] * 100:.2f} %</text>')
+        top = MAP_BLOCK_HEAD if head else 0
+        tiles = map_tiles(rows, w, h - top)
+        for row, (tx, ty, tw, th) in zip(tiles, squarify([t[1] for t in tiles], x, y + top, w, h - top)):
+            body += tile(row, tx, ty, tw, th)
+
+    def rules(i):
+        return "".join([
+            f".bg{{fill:{CARD_COLORS['bg'][i]}}}",
+            f".t{{fill:{CARD_COLORS['text'][i]}}}",
+            f".m{{fill:{CARD_COLORS['muted'][i]}}}",
+            f".todo{{fill:{CARD_COLORS['track'][i]}}}",
+            f".grid,.edge{{fill:none;stroke:{CARD_COLORS['bg'][i]}}}",
+            f".l{{stroke:{CARD_COLORS['bg'][i]}}}",
+            *(f".{k}{{fill:{CARD_COLORS[k][i]}}}" for k in ("fuzzy", "perfect", "linked")),
+        ])
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="Decompilation progress map of {escape(version)}">
+<title>Decompilation progress map of {escape(version)}</title>
+<style>
+text{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px}}
+.b{{font-weight:600}}.h{{font-size:16px}}.s{{font-size:11px}}
+.grid{{stroke-width:0.6}}.edge{{stroke-width:2}}.l{{stroke-width:3px;paint-order:stroke;stroke-linejoin:round}}
+{rules(0)}
+@media (prefers-color-scheme: dark){{{rules(1)}}}
+</style>
+<rect class="bg" x="0" y="0" width="{width}" height="{height}" rx="6"/>
+{chr(10).join(body)}
+</svg>
+"""
+
+
+def draw_map(report, out_dir, version):
+    commit = git("rev-parse", "--short=7", "HEAD") or "unknown"
+    with open(os.path.join(out_dir, "map.svg"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(progress_map(report, version, commit))
+
+
 def read_history(path):
     if not os.path.exists(path):
         return []
@@ -509,6 +751,16 @@ def record(report, history_path, version):
         "functions_matched": m.get("matched_functions", 0),
         "functions_total": m.get("total_functions", 0),
     })
+    whole = whole_measures(report, version)
+    if whole:
+        # The headline and the modules kept apart together (whole_measures)
+        total, fuzzy, perfect, linked = whole
+        rows[-1].update({
+            "whole_code_total": total,
+            "whole_fuzzy_pct": "{:.2f}".format(fuzzy / total * 100),
+            "whole_matched_pct": "{:.2f}".format(perfect / total * 100),
+            "whole_linked_pct": "{:.2f}".format(linked / total * 100),
+        })
     # Keep the columns of older rows (game/SDK split) so no recorded value is lost.
     fields = list(HISTORY_FIELDS)
     for row in rows:
@@ -543,7 +795,11 @@ def main():
         record(report, args.history, args.version)
     names = draw_badges(report, args.out, args.version)
     draw_card(report, args.out, args.version)
-    print("wrote", ", ".join(names), "and card.svg to", args.out)
+    names.append("card.svg")
+    if PROGRESS.get("map"):
+        draw_map(report, args.out, args.version)
+        names.append("map.svg")
+    print("wrote", ", ".join(names), "to", args.out)
 
 
 if __name__ == "__main__":
