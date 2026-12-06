@@ -2,7 +2,8 @@
 r"""Draw the README progress badges from the objdiff report, without decomp.dev.
 
 Outputs, one folder per game version (shield-style SVG, one per measure, all code of
-the built modules; regions come from decomp.toml):
+the built modules; regions come from decomp.toml; the first three unless
+[progress] headline_badges = false):
   progress/<version>/fuzzy.svg    fuzzy match percentage    (fuzzy_match_percent)
   progress/<version>/perfect.svg  perfectly matched code    (matched_code_percent)
   progress/<version>/linked.svg   code linked from source (complete_code_percent)
@@ -59,6 +60,8 @@ the card has no module rows):
   [progress.apart_total]               # kept apart, built or not, against this many
   ULES01213 = 4695852                  # bytes of code per version (the modules not
                                        # built yet count as unmatched)
+  headline_badges = false              # no fuzzy, perfect and linked badges of the
+                                       # headline (default: true)
   apart_badges = "overlays"            # also the three badges of the modules kept apart
                                        # (against apart_total), files <prefix>_<badge>.svg
   whole_badge = "Whole game"           # also whole.svg: perfect code of the headline and
@@ -191,7 +194,7 @@ def draw_badges(report, out_dir, version):
     apart; with `whole_badge`, one for all the code. Returns the files written."""
     m = headline_measures(report, version)
     names = []
-    for name, label, key, color in BADGES:
+    for name, label, key, color in BADGES if PROGRESS.get("headline_badges", True) else []:
         write_badge(out_dir, name, label, pct(m, key), color)
         names.append(name + ".svg")
     apart = apart_row(report, version)
