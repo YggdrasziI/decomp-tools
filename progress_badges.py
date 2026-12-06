@@ -37,6 +37,12 @@ the card has no module rows):
                                        # (objdiff.json), then the code no category
                                        # claims; regions and modules are not read
   region_title = "Code by region"      # heading of the region rows
+  section_totals = true                # the region and module headings carry their
+                                       # total (counts, percentage and bar); the
+                                       # apart_total row becomes the module heading
+  [[progress.region_groups]]           # region rows gathered under a group row (its
+  label = "Libraries"                  # sums), the members indented below it, at the
+  regions = ["C library", "C++ runtime"]  # place of the first member
   region_note = "region bounds are approximate"
                                        # footnote after the counts when the card has
                                        # regions (e.g. where the bounds come from)
@@ -408,6 +414,28 @@ def group_rows(modules, version):
     return rows
 
 
+def grouped_regions(regions):
+    """[(level, label, total, fuzzy, perfect, linked)]: the region rows, those of a
+    `[[progress.region_groups]]` group under its sum row, at its first member."""
+    groups = PROGRESS.get("region_groups", [])
+    member = {name: g for g in groups for name in g["regions"]}
+    by_label = {row[0]: row for row in regions}
+    out, done = [], set()
+    for row in regions:
+        group = member.get(row[0])
+        if not group:
+            out.append((0, *row))
+            continue
+        if group["label"] in done:
+            continue
+        done.add(group["label"])
+        rows = [by_label[name] for name in group["regions"] if name in by_label]
+        sums = [sum(r[i] for r in rows) for i in range(1, 5)]
+        out.append((0, group["label"], *sums))
+        out.extend((1, *r) for r in rows)
+    return out
+
+
 def card(report, version, commit):
     """An SVG card: overall code, data and functions, then code by region; each
     bar is stacked (fuzzy, perfect, linked) with the raw counts beside it."""
@@ -425,6 +453,7 @@ def card(report, version, commit):
          num("matched_functions"), linked_functions(report, version), ""),
     ]
     by_category = PROGRESS.get("rows") == "categories"
+    first = None
     if by_category:
         regions = []
         modules = [(*row, "bytes") for row in category_measures(report)]
@@ -438,16 +467,19 @@ def card(report, version, commit):
             rows = group_rows(rows, version)
         modules = [(*row, "bytes") for row in ([first] if first else []) + rows]
 
-    width, bar_x, bar_w, row_h = 760, 186, 300, 26
+    totals = bool(PROGRESS.get("section_totals"))
+    indent = 14 if totals or PROGRESS.get("region_groups") else 0
+    width, bar_x, bar_w, row_h = 760 + 2 * indent, 186 + 2 * indent, 300, 26
     y = 34
     body = [f'<text class="t b" x="16" y="{y}">{GAME_TITLE} ({escape(version)})</text>',
             f'<text class="m" x="{width - 16}" y="{y}" text-anchor="end">commit {escape(commit)}</text>']
 
-    def bar_row(label, total, fuzzy, perfect, linked, unit):
+    def bar_row(label, total, fuzzy, perfect, linked, unit, level=0, bold=False):
         nonlocal y
         y += row_h
         share = (perfect / total * 100) if total else 0.0
-        parts = [f'<text class="t" x="16" y="{y}">{escape(label)}</text>',
+        b = " b" if bold else ""
+        parts = [f'<text class="t{b}" x="{16 + indent * level}" y="{y}">{escape(label)}</text>',
                  f'<rect class="track" x="{bar_x}" y="{y - 11}" width="{bar_w}" height="12" rx="3"/>']
         for cls, value in (("fuzzy", fuzzy), ("perfect", perfect), ("linked", linked)):
             if value > 0 and total:
@@ -455,27 +487,33 @@ def card(report, version, commit):
                 w = max(1.0, bar_w * value / total)
                 parts.append(f'<rect class="{cls}" x="{bar_x}" y="{y - 11}" width="{w:.1f}" height="12" rx="2"/>')
         suffix = f" {unit}" if unit else ""
-        parts.append(f'<text class="t" x="{width - 86}" y="{y}" text-anchor="end">'
+        parts.append(f'<text class="t{b}" x="{width - 86}" y="{y}" text-anchor="end">'
                      f'{perfect:,.0f} / {total:,}{suffix}</text>')
-        parts.append(f'<text class="m" x="{width - 16}" y="{y}" text-anchor="end">{share:.2f} %</text>')
+        parts.append(f'<text class="m{b}" x="{width - 16}" y="{y}" text-anchor="end">{share:.2f} %</text>')
         body.extend(parts)
 
     for row in overall:
         bar_row(*row)
+    def section(title, rows, total_row):
+        nonlocal y
+        y += 16
+        if totals and total_row:
+            bar_row(title, *total_row[1:], bold=True)
+            y += 4
+        else:
+            body.append(f'<text class="t b" x="16" y="{y + row_h - 8}">{escape(title)}</text>')
+            y += row_h - 8
+        for level, *row in rows:
+            bar_row(*row, level=level + (1 if totals and total_row else 0))
+
     if regions:
-        y += 16
-        title = escape(PROGRESS.get("region_title", "Code by region"))
-        body.append(f'<text class="t b" x="16" y="{y + row_h - 8}">{title}</text>')
-        y += row_h - 8
-        for row in regions:
-            bar_row(*row)
+        sums = ("", *[sum(r[i] for r in regions) for i in range(1, 5)], "bytes")
+        section(PROGRESS.get("region_title", "Code by region"),
+                [(level, *row, "bytes") for level, *row in grouped_regions([r[:5] for r in regions])], sums)
     if modules:
-        y += 16
-        title = escape(PROGRESS.get("module_title", "Code by category" if by_category else "Code by module"))
-        body.append(f'<text class="t b" x="16" y="{y + row_h - 8}">{title}</text>')
-        y += row_h - 8
-        for row in modules:
-            bar_row(*row)
+        head = modules[0] if first and totals else None
+        section(PROGRESS.get("module_title", "Code by category" if by_category else "Code by module"),
+                [(0, *row) for row in (modules[1:] if head else modules)], head)
     y += 30
     lx = 16
     for cls, text in (("linked", "linked from source"), ("perfect", "perfect match"),
