@@ -77,6 +77,9 @@ the card has no module rows):
                                        # 3000 cells, a power of two)
   map_label = "BOOT.BIN"               # block of the headline code on the map
                                        # (default: its module label, else "Code")
+                                       # region_groups are one tile each on the map;
+                                       # with section_totals, the block headings carry
+                                       # their counts when they fit
   [[progress.apart_groups]]            # module rows by group, not one per module: the
   label = "Task overlays"              # modules whose name matches `modules`, against
   modules = '\w+_task'                 # `total` bytes per version (the modules not
@@ -606,14 +609,15 @@ def map_label_fits(label, w, h):
 
 def map_tiles(rows, w, h):
     """Rows (label, total, fuzzy, perfect, linked) largest first; the smallest
-    are folded into one "Other" tile until every tile of the block can show its
-    label. Returns (rows, rects)."""
+    are folded into one "Other" tile until every other tile of the block can show
+    its label (the "Other" tile may be too small for it: its tooltip names its
+    rows). Returns the tiles."""
     rows = sorted((r for r in rows if r[1]), key=lambda r: -r[1])
     shown, folded = list(rows), []
     while len(shown) > 1:
         tiles = shown + ([fold_rows(folded)] if folded else [])
         rects = squarify([t[1] for t in tiles], 0, 0, w, h)
-        if all(map_label_fits(t[0], rw, rh) for t, (_, _, rw, rh) in zip(tiles, rects)):
+        if all(map_label_fits(t[0], rw, rh) for t, (_, _, rw, rh) in zip(shown, rects)):
             break
         folded.insert(0, shown.pop())
     tiles = shown + ([fold_rows(folded)] if folded else [])
@@ -640,6 +644,18 @@ def map_blocks(report, version):
         return [(main_label, module_measures(report, version))]
     groups = bool(PROGRESS.get("apart_groups"))
     modules = module_measures(report, version, apart_only=True, keyed=True)
+    if PROGRESS.get("region_groups"):
+        # A group is one tile, its members named in the tooltip
+        rows, members = [], []
+        for level, *row in grouped_regions(regions) + [(0, None)]:
+            if level == 0 and members:
+                rows[-1] = (*rows[-1][:5], ", ".join(members))
+                members = []
+            if level:
+                members.append(row[0])
+            elif row[0] is not None:
+                rows.append(tuple(row))
+        regions = rows
     blocks = [(main_label, regions)]
     if modules or PROGRESS.get("apart_total"):
         if groups:
@@ -731,8 +747,12 @@ def progress_map(report, version, commit):
         done = sum(r[3] for r in rows)
         head = len(blocks) > 1
         if head:
-            body.append(f'<text class="t b" x="{x + 2:.1f}" y="{y + 14:.1f}">{escape(label)}: '
-                        f'{done / sizes[i] * 100:.2f} %</text>')
+            text = f"{label}: {done / sizes[i] * 100:.2f} %"
+            counts = f"{text} ({done:,} / {sizes[i]:,} bytes)"
+            if PROGRESS.get("section_totals") and text_width(counts) <= w - 4:
+                text = counts
+            body.append(f'<text class="t b" x="{x + 2:.1f}" y="{y + 14:.1f}"><title>{escape(label)}: '
+                        f'{done:,} / {sizes[i]:,} bytes perfect</title>{escape(text)}</text>')
         top = MAP_BLOCK_HEAD if head else 0
         tiles = map_tiles(rows, w, h - top)
         for row, (tx, ty, tw, th) in zip(tiles, squarify([t[1] for t in tiles], x, y + top, w, h - top)):
