@@ -76,4 +76,8 @@ Provenance
 
 - `ninja_syntax.py` comes from [ninja](https://github.com/ninja-build/ninja)
   (Apache-2.0, header kept).
+- The progress map of `progress_badges.py` takes its visual idea, and no code, from
+  the status treemaps of [AnyPS5](https://github.com/boykopovar/AnyPS5) (fixed
+  panels of named tiles filled with equal cells) and of
+  [decomp.dev](https://decomp.dev) (a treemap colored by match state).
 - Everything else is original work released under CC0-1.0 (`LICENSE`).
