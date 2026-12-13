@@ -49,7 +49,8 @@ the card has no module rows):
   regions = ["C library", "C++ runtime"]  # place of the first member
   region_note = "region bounds are approximate"
                                        # footnote after the counts when the card has
-                                       # regions (e.g. where the bounds come from)
+                                       # regions (e.g. where the bounds come from); on a
+                                       # line of its own when too long for the legend
   module_files = "config/{version}/arm9/**/delinks.txt"
                                        # ds-decomp delinks files: the module of a source
                                        # unit is the folder of the file that lists it
@@ -531,9 +532,13 @@ def card(report, version, commit):
         body.append(f'<rect class="{cls}" x="{lx}" y="{y - 10}" width="12" height="12" rx="2"/>')
         body.append(f'<text class="m" x="{lx + 18}" y="{y}">{text}</text>')
         lx += 18 + text_width(text) + 18
-    note = "" if by_category else "; " + escape(PROGRESS.get("region_note", "region bounds are approximate"))
+    note = "" if by_category else "; " + PROGRESS.get("region_note", "region bounds are approximate")
+    counts = "counts: perfect / total" + note
+    if lx + text_width(counts) > width - 16:
+        # Too long beside the legend: on a line of its own below it
+        y += 20
     body.append(f'<text class="m" x="{width - 16}" y="{y}" text-anchor="end">'
-                f'counts: perfect / total{note}</text>')
+                f'{escape(counts)}</text>')
     height = y + 18
 
     def rules(i):
