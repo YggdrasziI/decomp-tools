@@ -85,6 +85,7 @@ Every entry below was proven by a matching build with mwccpsp 3.0.1 (build 219, 
 - An end address hoisted and spilled -> `pos = size - 1; buf[pos] = 0;` (func_08893C6C); one reload too many through `*slot` -> reload once into the local (func_0888FDFC). [source-level]
 - Mask operands swapped (`and v1, load, mask`) -> read the byte into a `u8` local first (func_08872444). [source-level?]
 - A result stored to the stack just before the epilogue and never read -> a dead `val = f(..., val, ...)` on an address-taken local (func_08883FF0, func_088846F4). [source-level]
+- The two loads of a compare in the other order, or the temporaries shifted by one -> put the limit on the left, `return price <= money;` (func_09A94A28_lobby_task: 69.6 to 100 %). [source-level]
 
 ## Types, signedness and casts
 
@@ -126,6 +127,8 @@ Every entry below was proven by a matching build with mwccpsp 3.0.1 (build 219, 
 - A float reinterpreted through the stack -> `*(u32 *) &f`, `((u8 *) &f)[i]` on a float local (func_088CAB98). [source-level]
 - A copy of a 16-bit number before it is scaled -> pass `(u16) arg` to an inline helper with a `u32` parameter (func_088DE6EC). [source-level?]
 - Library prototypes matter: `memset` size as `unsigned int` (func_088AD1EC). [source-level]
+- `ext 8, 8` on a `u16` -> `(x >> 8) & 0xFF`; `x >> 8` alone gives `ext 8, 16`, which objdiff scores 100 % because it decodes neither: compare raw words (func_09A68C08_download_task). [MIPS]
+- A value converted twice in two inlined copies of an angle conversion -> mask inside the inline, `(f32)(a & 0xFFFF)`, not `(f32)(s32)(u16)a` (func_09A81FC0_game_task: 94.0 to 100 %). [source-level]
 
 ## Control flow: if / else, early returns, branches
 
@@ -173,6 +176,7 @@ Every entry below was proven by a matching build with mwccpsp 3.0.1 (build 219, 
 - A dead zeroing in the slot of the first early return -> a pointer local initialised at its declaration, `Entry *e = 0;`, set later (func_0888C9F8). [source-level]
 - An early exit inside a loop apart from the break, result in the slot -> `if (p == 0) goto ret; ... ret: return total;` (func_08891074). [source-level]
 - Reading aids: a likely branch's delay slot runs only when taken; only the first branch to a label gets the target's first instruction copied into its slot, later ones keep `nop` (func_08873CC0, func_0883F0CC). [MIPS]
+- `bne; nop` (or `b end; nop`) to a shared `return K`, ours puts the `li v0` in the likely slot -> one `return` too many inside an arm: drop it and let every arm fall to the single final return (func_09A91B10_lobby_task, func_09A8BAE0_game_task: 97.3 to 100 %). [MIPS]
 
 ## Switch
 
@@ -281,6 +285,8 @@ Every entry below was proven by a matching build with mwccpsp 3.0.1 (build 219, 
 - Vector instructions (VFPU) -> an inline helper with an `asm { }` block using C pointer locals as base registers; the order of the helper's pointer parameters and of its pointer locals sets which address is computed first (registers descend in declaration order of the locals; declare the result pointer first) (func_088429EC, func_088CE5D4, func_088D64E0). [MIPS]
 - Helper operand addresses computed left, right, destination -> operands taken by C++ reference with `Vec *a = &ra; Vec *b = &rb;` inside; destination and source swapped -> take the destination in a local after the source is filled (func_088D2E18, func_088D8740). [MIPS]
 - Helper scalars stored to the stack in another order -> a value passed as an extra parameter vs a local of the helper changes the store order; temporaries above the vectors in the frame -> the helper is a member function of the (16-aligned) vector structure (func_088D2C14, func_088D1398). [MIPS]
+- A byte argument from an `s8` table loaded before the `lw a0` of a global, the original after it -> the callee's parameter and the local passed at the other calls are both `s8`; one of them alone scores lower (func_09A902E8_lobby_task). [source-level]
+- A compare constant kept in `$a2` (or `$a1`) just before a call -> it is also that argument of the call: the prototype lacks it (func_09AA7630_lobby_task). [MIPS]
 
 ## Static functions and unit bounds
 
@@ -334,6 +340,8 @@ Every entry below was proven by a matching build with mwccpsp 3.0.1 (build 219, 
 - A stack matrix written by 16-byte vector stores with a gap before the next local -> `float m[16] __attribute__((aligned(16)));` (func_088CEE68). [source-level?]
 - A global pointer the decompiler types `s32 *` but steps in bytes -> `char *`; a `char **this` with a member address -> `(char *) this + OFF`. [source-level]
 - Inline 6-byte compares (speed): one operand recomputed as base + i -> copy the parameters into locals of a struct type `{ u8 b[6]; }` and compare `a->b[i]`; offset folded into the load -> a struct pointer with a pad, `q->id[(u32) i]`; table and counter swapped -> index the table in the call (func_0889AC14, func_0889B1A4). [source-level?]
+- A short record copied as `lbu/sb`, `lhu/sh`, then three `lh` and three `sh` -> one assignment per field, the last three in a nested `struct { s16 a, b, c; }`; a whole structure assignment gives a loop in C (func_09AA2558_lobby_task). [source-level]
+- The address of a far field (offset over 0x7FFF) rebuilt at each access -> a real structure member; a cast `*(u8 *)((char *)o + K)` shares the address (func_09AA4728_lobby_task). [MIPS]
 
 ## Data, constants and sections
 
