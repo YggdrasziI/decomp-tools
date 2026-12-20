@@ -713,14 +713,16 @@ def progress_map(report, version, commit):
         return int(m.get(key, 0) or 0)
 
     whole = whole_measures(report, version)
-    labels = PROGRESS.get("module_labels", {})
-    headline = PROGRESS.get("headline")
-    main_label = PROGRESS.get("map_label") or labels.get(headline, headline) or "Code"
+
+    def data(key):
+        # With modules kept apart, every module of the report, as the code bar
+        return int(report["measures"].get(key, 0) or 0) if whole else num(key)
+
     code = whole or (num("total_code"), pct(m, "fuzzy_match_percent") / 100 * num("total_code"),
                      num("matched_code"), num("complete_code"))
     bars = [("Code", *code),
-            (f"Data ({main_label})" if whole else "Data", num("total_data"), num("matched_data"),
-             num("matched_data"), num("complete_data"))]
+            ("Data", data("total_data"), data("matched_data"), data("matched_data"),
+             data("complete_data"))]
     y = 34
     bar_x, bar_w = 150, 440
     for label, size, fuzzy, done, linked in bars:
