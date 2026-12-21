@@ -120,13 +120,31 @@ def linux_command(program: str) -> list[str]:
     return [os.path.expanduser(program)]
 
 
-def compiler() -> tuple[list[str], list[str]]:
+def compiler(directory: str | None = None) -> tuple[list[str], list[str]]:
     """([command], [flags]) of the [compiler] of decomp.toml, wibo first off Windows.
     The flags are the code generation ones; include paths are added by the caller.
-    They are split as a shell would (quotes kept together: -pragma "cats off")."""
+    They are split as a shell would (quotes kept together: -pragma "cats off").
+
+    With `directory` (a project directory such as src/gcc), the most specific entry
+    of [compiler.dirs] that holds it, if any: `linux` (a compiler run under Linux),
+    or `release` and `exe` (a psp-gcc release unpacked in tools/compilers/<release>/,
+    its folder given to the driver with -B), with its own `flags`."""
     cc = CONFIG.get("compiler")
     if not cc:
         sys.exit("decomp.toml: no [compiler] section")
+    if directory:
+        want = Path(directory.replace("\\", "/")).as_posix().rstrip("/") + "/"
+        dirs = sorted(cc.get("dirs", {}).items(), key=lambda item: -len(item[0]))
+        for d, entry in dirs:
+            if want.startswith(Path(d).as_posix().rstrip("/") + "/"):
+                flags = shlex.split(entry.get("flags", ""))
+                if "linux" in entry:
+                    return linux_command(entry["linux"]), flags
+                if "release" in entry and "exe" in entry:
+                    exe = ROOT / "tools" / "compilers" / entry["release"] / entry["exe"]
+                    exe = exe.with_name(exe.name + (".exe" if os.name == "nt" else ""))
+                    return [str(exe), f"-B{exe.parent.as_posix()}/"], flags
+                sys.exit(f"decomp.toml: [compiler.dirs.\"{d}\"] needs `linux`, or `release` and `exe`")
     if "linux" in cc:
         return linux_command(cc["linux"]), shlex.split(cc.get("flags", ""))
     if "path" in cc:

@@ -24,6 +24,9 @@ decomp.toml:
     ".c" = "-lang=c99"
     ".cpp" = "-lang=c++"
 
+A source of a directory built by another compiler (`[compiler.dirs]` of decomp.toml,
+e.g. src/gcc): `--dir src/gcc` takes that compiler and its flags.
+
 Placeholders of `compile`: {cc} and {flags} (the `[compiler]` command and flags),
 {suffix_flags} (the `[try.suffix_flags]` entry of the source's suffix, none if
 missing), {python} (this interpreter), {exe} (`.exe` on Windows, else empty), {src},
@@ -52,6 +55,8 @@ def main():
     parser.add_argument("--full", action="store_true", help="print every line, not only the differing ones")
     parser.add_argument("--version", default=config.DEFAULT_VERSION, choices=config.VERSIONS)
     parser.add_argument("--flags", help="code generation flags instead of [compiler] flags")
+    parser.add_argument("--dir", help="compile as a source of this project directory: the compiler "
+                        "and flags of its [compiler.dirs] entry (decomp.toml), if any")
     parser.add_argument("--in-repo", action="store_true",
                         help="accept a source inside the repository (its object is written next to it)")
     args = parser.parse_args()
@@ -70,7 +75,7 @@ def main():
     if not target.is_file():
         sys.exit(f"original object not found: {target}")
 
-    cc, flags = config.compiler()
+    cc, flags = config.compiler(args.dir)
     if args.flags is not None:
         flags = shlex.split(args.flags)
     suffix_flags = shlex.split(settings.get("suffix_flags", {}).get(src.suffix, ""))
