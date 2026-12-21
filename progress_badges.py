@@ -27,7 +27,11 @@ the built modules; regions come from decomp.toml; the first three unless
                                   a treemap of named tiles, the tiles too small to
                                   name in a grid of equal named cells below it; tiles
                                   filled with cells of map_cell bytes (linked,
-                                  perfect, fuzzy, not matched)
+                                  perfect, fuzzy, not matched); with map_data, a last
+                                  panel of the data by module, cells of the same size.
+                                  The Data bars (card, map) draw as linked the matched
+                                  data of linked units only: a linked data unit can
+                                  still differ from the original symbols
 
 Usage:
   python tools/common/progress_badges.py                      # draw from the objdiff report
@@ -84,6 +88,9 @@ the card has no module rows):
                                        # (default: its module label, else "Code")
                                        # region_groups are one tile each on the map
   map_columns = 2                      # panels per row of the map (default: 2)
+  map_data = true                      # also a Data panel on the map: the headline
+                                       # module, then each module kept apart (one tile
+                                       # per group with map_tiles = "group")
   [progress.module_totals.ULES01213]   # bytes of code of each module kept apart, for
   em01 = 100540                        # the map tiles of the modules not built yet
   [[progress.apart_groups]]            # module rows by group, not one per module: the
@@ -458,8 +465,8 @@ def card(report, version, commit):
     overall = [
         ("Code", num("total_code"), pct(m, "fuzzy_match_percent") / 100 * num("total_code"),
          num("matched_code"), num("complete_code"), "bytes"),
-        ("Data", num("total_data"), num("matched_data"), num("matched_data"),
-         num("complete_data"), "bytes"),
+        ("Data", *data_row(data_measures(report, version),
+                           {PROGRESS["headline"]} if PROGRESS.get("headline") else None), "bytes"),
         ("Functions", num("total_functions"), num("matched_functions"),
          num("matched_functions"), linked_functions(report, version), ""),
     ]
@@ -661,6 +668,55 @@ def group_module_rows(group, modules, version):
     return rows
 
 
+def data_measures(report, version):
+    """{module: [total, matched, linked]} data bytes: linked counts the matched bytes
+    of units linked from source only. A data unit can be linked and still differ
+    from the original symbols (objdiff compares symbols, the checksum the bytes),
+    so `complete_data` is not a matched measure and the bars do not draw it."""
+    sources = unit_sources(version)
+    sums = {}
+    for unit in report.get("units", []):
+        m = unit.get("measures", {})
+        total = int(m.get("total_data", 0) or 0)
+        if not total:
+            continue
+        matched = int(m.get("matched_data", 0) or 0)
+        acc = sums.setdefault(unit_module(unit, sources), [0, 0, 0])
+        acc[0] += total
+        acc[1] += matched
+        acc[2] += matched if unit.get("metadata", {}).get("complete") else 0
+    return sums
+
+
+def data_row(sums, modules=None):
+    """(total, fuzzy, perfect, linked) data bytes of some modules (all when None)."""
+    rows = [v for k, v in sums.items() if modules is None or k in modules]
+    total, matched, linked = (sum(r[i] for r in rows) for i in range(3))
+    return total, matched, matched, linked
+
+
+def data_panel_rows(report, version):
+    """[(label, total, fuzzy, perfect, linked)] data bytes for the map's Data panel:
+    the headline module, then each module kept apart, one tile for a group with
+    `map_tiles = "group"`."""
+    sums = data_measures(report, version)
+    labels = PROGRESS.get("module_labels", {})
+    headline = PROGRESS.get("headline")
+    rows = []
+    if headline in sums:
+        rows.append((PROGRESS.get("map_label") or labels.get(headline, headline), *data_row(sums, {headline})))
+    done = {headline}
+    for group in PROGRESS.get("apart_groups", []):
+        keys = [k for k in sums if k not in done and re.fullmatch(group["modules"], k)]
+        done.update(keys)
+        if group.get("map_tiles") == "group":
+            rows.append((group["label"], *data_row(sums, set(keys))))
+        else:
+            rows += [(labels.get(k, k), *data_row(sums, {k})) for k in keys]
+    rows += [(labels.get(k, k), *data_row(sums, {k})) for k in sums if k not in done]
+    return [r for r in rows if r[1]]
+
+
 def map_panels(report, version):
     """[(title, rows)] of the progress map: the headline code by region (or by
     module, or by progress category), then the modules kept apart, one panel per
@@ -714,15 +770,13 @@ def progress_map(report, version, commit):
 
     whole = whole_measures(report, version)
 
-    def data(key):
-        # With modules kept apart, every module of the report, as the code bar
-        return int(report["measures"].get(key, 0) or 0) if whole else num(key)
-
+    sums = data_measures(report, version)
+    # With modules kept apart, every module of the report, as the code bar
+    data = data_row(sums, None if whole or not PROGRESS.get("headline") else {PROGRESS["headline"]})
     code = whole or (num("total_code"), pct(m, "fuzzy_match_percent") / 100 * num("total_code"),
                      num("matched_code"), num("complete_code"))
     bars = [("Code", *code),
-            ("Data", data("total_data"), data("matched_data"), data("matched_data"),
-             data("complete_data"))]
+            ("Data", *data)]
     y = 34
     bar_x, bar_w = 150, 440
     for label, size, fuzzy, done, linked in bars:
@@ -791,6 +845,9 @@ def progress_map(report, version, commit):
     # row of panels that are one tile each is short.
     columns = max(1, int(PROGRESS.get("map_columns", 2) or 2))
     rows_of = [panels[i:i + columns] for i in range(0, len(panels), columns)]
+    if PROGRESS.get("map_data"):
+        # the data by module, one panel of the whole width, cells of the same size
+        rows_of.append([("Data", data_panel_rows(report, version))])
     for row in rows_of:
         cols = len(row)
         pw = (width - 2 * MAP_PAD - (cols - 1) * MAP_GAP) / cols
