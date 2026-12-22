@@ -127,8 +127,10 @@ def compiler(directory: str | None = None) -> tuple[list[str], list[str]]:
 
     With `directory` (a project directory such as src/gcc), the most specific entry
     of [compiler.dirs] that holds it, if any: `linux` (a compiler run under Linux),
-    or `release` and `exe` (a psp-gcc release unpacked in tools/compilers/<release>/,
-    its folder given to the driver with -B), with its own `flags`."""
+    or `command` (a list: the words that run the compiler, `{python}` for this
+    interpreter, existing paths taken from the project root), or `release` and `exe`
+    (a psp-gcc release unpacked in tools/compilers/<release>/, its folder given to
+    the driver with -B), with its own `flags`."""
     cc = CONFIG.get("compiler")
     if not cc:
         sys.exit("decomp.toml: no [compiler] section")
@@ -140,11 +142,14 @@ def compiler(directory: str | None = None) -> tuple[list[str], list[str]]:
                 flags = shlex.split(entry.get("flags", ""))
                 if "linux" in entry:
                     return linux_command(entry["linux"]), flags
+                if "command" in entry:
+                    words = [sys.executable if w == "{python}" else w for w in entry["command"]]
+                    return [str(ROOT / w) if (ROOT / w).exists() else w for w in words], flags
                 if "release" in entry and "exe" in entry:
                     exe = ROOT / "tools" / "compilers" / entry["release"] / entry["exe"]
                     exe = exe.with_name(exe.name + (".exe" if os.name == "nt" else ""))
                     return [str(exe), f"-B{exe.parent.as_posix()}/"], flags
-                sys.exit(f"decomp.toml: [compiler.dirs.\"{d}\"] needs `linux`, or `release` and `exe`")
+                sys.exit(f"decomp.toml: [compiler.dirs.\"{d}\"] needs `linux`, `command`, or `release` and `exe`")
     if "linux" in cc:
         return linux_command(cc["linux"]), shlex.split(cc.get("flags", ""))
     if "path" in cc:
